@@ -110,3 +110,19 @@ dernier commit de `main`.
 |---|---|---|
 | TCPR (5.196.4.230) | `pierre-rouge-app` | tc-pierre-rouge/pierre-rouge-saas |
 | TCPR (5.196.4.230) | `pierre-rouge-site` | tc-pierre-rouge/pierre-rouge-site |
+
+## Sites livrés par leur hébergeur
+
+Ces sites statiques n'ont pas besoin de la porte : Cloudflare est relié à leur
+dépôt GitHub, construit et met en ligne à chaque push sur `main`. Si la
+construction échoue, la version précédente reste en ligne.
+
+| Site | Dépôt | Hébergement |
+|---|---|---|
+| https://clairelegal-psychologue.fr | scopuroglu/clairelegal-psy | Cloudflare Workers (Workers Builds) |
+| https://montpellier.tennis | scopuroglu/montpellier-tennis | Cloudflare Pages `montpellier-tennis` |
+| https://secondeballe.com | scopuroglu/secondeballe | Cloudflare Pages `secondeballe` |
+
+Pas en ligne, donc non branchés (relevé du 07/12/2026) : `secondeballe-exercices`
+(repris dans `secondeballe/apps/app`), `steph-works` (stephane.works pointe encore
+sur le parking OVH), `professeur-papa` (application locale).
