@@ -3,6 +3,7 @@
 # une fois par serveur, puis une fois par application :
 #
 #   sudo ./installer.sh porte "<clé publique ssh-ed25519 …>"
+#   sudo ./installer.sh cle "<clé publique ssh-ed25519 …>"   (clé de plus, sans retirer les autres)
 #   sudo ./installer.sh app <nom> <propriétaire> <dépôt nu> <script de déploiement> [<lien version en ligne>]
 #   sudo ./installer.sh retirer <nom>
 #
@@ -10,7 +11,10 @@
 #   - le compte `livreur` (sans mot de passe, connexion par clé seulement) ;
 #   - /usr/local/sbin/porte-livraison (root, 0755) ;
 #   - ~livreur/.ssh/authorized_keys : la clé, bridée par `restrict` (ni shell,
-#     ni redirection de port, ni agent) et `command=` (seule la porte s'exécute) ;
+#     ni redirection de port, ni agent) et `command=` (seule la porte s'exécute).
+#     `porte` REMPLACE le fichier par une seule clé ; `cle` en AJOUTE une, avec
+#     la même bride, quand plusieurs dépôts livrent sur le même serveur (une
+#     clé par dépôt : une clé privée rangée dans GitHub ne se recopie pas) ;
 #   - /etc/livraison/<app>.conf, et /etc/sudoers.d/livraison régénéré à partir
 #     de ces fichiers : livreur ne peut agir que comme le propriétaire de chaque
 #     app, et seulement pour recevoir un push dans SON dépôt ou lancer SON script.
@@ -49,6 +53,17 @@ case "${1:-}" in
     chown livreur:livreur ~livreur/.ssh/authorized_keys; chmod 0600 ~livreur/.ssh/authorized_keys
     regenerer_sudoers
     echo "✓ porte posée ; clé : ${cle:0:30}…"
+    ;;
+  cle)
+    cle=${2:?clé publique attendue}
+    [[ "$cle" =~ ^ssh-ed25519\ [A-Za-z0-9+/=]+(\ .*)?$ ]] || { echo "⛔ clé ssh-ed25519 attendue" >&2; exit 1; }
+    f=~livreur/.ssh/authorized_keys
+    [[ -f "$f" ]] || { echo "⛔ porte absente : installer.sh porte d'abord" >&2; exit 1; }
+    corps=$(cut -d' ' -f1,2 <<<"$cle")
+    if grep -qF " $corps" "$f"; then echo "✓ clé déjà présente : ${cle:0:30}…"; exit 0; fi
+    echo "restrict,command=\"/usr/local/sbin/porte-livraison\" $cle" >>"$f"
+    chown livreur:livreur "$f"; chmod 0600 "$f"
+    echo "✓ clé ajoutée ($(grep -c . "$f") clé(s)) : ${cle:0:30}…"
     ;;
   app)
     nom=${2:?nom} prop=${3:?propriétaire} depot=${4:?dépôt} deployer=${5:?script} courante=${6:-}

@@ -26,8 +26,8 @@ dépôts de plusieurs comptes GitHub (`tc-pierre-rouge`, `scopuroglu`).
 
 ## Sécurité
 
-- Une **clé SSH par serveur**, rangée en secret GitHub `LIVRAISON_CLE_SSH` dans
-  chaque dépôt livré sur ce serveur. Côté serveur elle est bridée par
+- Une **clé SSH par dépôt**, rangée en secret GitHub `LIVRAISON_CLE_SSH` du
+  dépôt (plusieurs clés peuvent ouvrir la même porte : `installer.sh cle`). Côté serveur elle est bridée par
   `restrict,command="/usr/local/sbin/porte-livraison"` : ni shell, ni tunnel,
   ni autre commande.
 - `livreur` n'a de droits sudo que **comme le propriétaire de chaque application**,
@@ -46,6 +46,17 @@ git clone https://github.com/scopuroglu/livraison /tmp/livraison
 sudo /tmp/livraison/porte/installer.sh porte "ssh-ed25519 AAAA… livraison-<serveur>"
 sudo /tmp/livraison/porte/installer.sh app <nom> <propriétaire> <dépôt nu> <script> [<lien current>]
 ```
+
+Un second dépôt qui livre sur un serveur déjà équipé a **sa propre clé** (une
+clé privée rangée dans GitHub ne se relit plus, donc ne se recopie pas). On
+l'ajoute sans toucher aux autres :
+
+```bash
+sudo /tmp/livraison/porte/installer.sh cle "ssh-ed25519 AAAA… livraison-<dépôt>"
+```
+
+`porte` remplace toutes les clés par une seule ; `cle` en ajoute une, avec la
+même bride.
 
 Le script de déploiement de l'application reçoit le commit en argument, doit
 être sûr d'être relancé, et sortir en erreur si la version ne répond pas.
@@ -98,3 +109,4 @@ dernier commit de `main`.
 | Serveur | Application | Dépôt |
 |---|---|---|
 | TCPR (5.196.4.230) | `pierre-rouge-app` | tc-pierre-rouge/pierre-rouge-saas |
+| TCPR (5.196.4.230) | `pierre-rouge-site` | tc-pierre-rouge/pierre-rouge-site |
