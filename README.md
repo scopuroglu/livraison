@@ -125,6 +125,23 @@ Le script de l'application reçoit le paquet, le vérifie, charge l'image, migre
 et revient en arrière seul si la nouvelle version ne répond pas (pour AP : `ap-deployer
 livrer`, dépôt `athletics-partner/parcours-campus`, `docs/EXPLOITATION.md`).
 
+## Déclencheur local, sans GitHub
+
+Une application dont le code ne va pas sur GitHub, ou dont le serveur n'a aucun
+port public (joignable par un réseau privé seulement), garde **la même porte**
+côté serveur ; seul le déclencheur change : une machine de l'atelier, sur le
+réseau privé, fait les mêmes deux gestes que le workflow.
+
+```bash
+git push livreur@<serveur>:<dépôt nu> <sha>:refs/heads/main
+ssh livreur@<serveur> "livrer <app> <sha>"
+```
+
+« CI verte » y est remplacée par la vérification locale du dépôt (tests, types,
+règles), jouée avant le push. La clé de livraison reste sur cette machine, créée
+par le propriétaire, bridée de la même façon côté serveur. Exemple : `steph84`
+(son README, `scripts/vps3/livraison/`).
+
 ## Revenir en arrière
 
 Chaque application garde ses versions précédentes sur le serveur ; son script
@@ -140,6 +157,7 @@ dernier commit de `main`.
 | TCPR (5.196.4.230) | `pierre-rouge-site` | tc-pierre-rouge/pierre-rouge-site |
 | AP VPS-2 (146.59.13.228) | `parcours-campus` (mode image) | athletics-partner/parcours-campus |
 | AP VPS-2 (146.59.13.228) | `ap-vitrine` (mode image) | athletics-partner/athletics-partner-site |
+| VPS-3 (réseau privé seulement) | `steph84` | local, sans GitHub — déclencheur local |
 
 ## Sites livrés par leur hébergeur
 
