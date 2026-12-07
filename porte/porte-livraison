@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# /usr/local/sbin/porte-livraison — la SEULE chose que la clé de livraison peut
+# faire sur un serveur. Posée par porte/installer.sh, appelée par sshd au titre
+# de `command="…"` dans ~livreur/.ssh/authorized_keys : quoi que demande le
+# client, sshd lance CE script, et la demande arrive dans SSH_ORIGINAL_COMMAND.
+#
+# Trois demandes acceptées, rien d'autre :
+#
+#   git-receive-pack '<dépôt>'   reçoit un `git push` vers le dépôt nu d'une
+#                                application déclarée (jamais un autre chemin)
+#   livrer <app> <sha>           lance le déploiement de l'application, à ce
+#                                commit, sous le compte qui la possède
+#   etat <app>                   affiche la version en ligne (lecture seule)
+#
+# Les applications sont déclarées dans /etc/livraison/<app>.conf :
+#   PROPRIETAIRE=app                               compte Unix qui possède l'app
+#   DEPOT=/srv/pierre-rouge-app/depot.git          dépôt nu qui reçoit le code
+#   DEPLOYER=/srv/pierre-rouge-app/deployer.sh     script lancé par `livrer`
+#   COURANTE=/srv/pierre-rouge-app/current         lien de la version en ligne
+#
+# Un seul déploiement à la fois PAR SERVEUR, toutes applications confondues
+# (deux `next build` en parallèle se disputent la mémoire) : `livrer` attend
+# son tour jusqu'à 30 minutes au lieu d'échouer.
+set -euo pipefail
+
+CONF_DIR=/etc/livraison
+VERROU=/run/lock/livraison.verrou
+
+refuser() { echo "⛔ porte-livraison : $*" >&2; exit 2; }
+
+demande=${SSH_ORIGINAL_COMMAND:-}
+[[ -n "$demande" ]] || refuser "aucune demande (connexion interactive refusée)"
+
+charger() {
+  local app=$1
+  [[ "$app" =~ ^[a-z0-9][a-z0-9-]{0,40}$ ]] || refuser "nom d'application invalide"
+  local f="$CONF_DIR/$app.conf"
+  [[ -r "$f" ]] || refuser "application inconnue : $app"
+  PROPRIETAIRE='' DEPOT='' DEPLOYER='' COURANTE=''
+  # shellcheck disable=SC1090
+  . "$f"
+  [[ -n "$PROPRIETAIRE" && -n "$DEPOT" && -n "$DEPLOYER" ]] || refuser "$f incomplet"
+}
+
+case "$demande" in
+  git-receive-pack\ *)
+    # Le client envoie le chemin entre apostrophes : on le compare tel quel
+    # aux dépôts déclarés, sans jamais l'interpréter.
+    chemin=${demande#git-receive-pack }
+    chemin=${chemin#\'}; chemin=${chemin%\'}
+    for f in "$CONF_DIR"/*.conf; do
+      app=$(basename "$f" .conf)
+      charger "$app"
+      if [[ "$chemin" == "$DEPOT" ]]; then
+        exec sudo -n -u "$PROPRIETAIRE" /usr/bin/git-receive-pack "$DEPOT"
+      fi
+    done
+    refuser "dépôt non déclaré : $chemin"
+    ;;
+  livrer\ *)
+    read -r _ app sha reste <<<"$demande"
+    [[ -z "${reste:-}" ]] || refuser "trop d'arguments"
+    [[ "${sha:-}" =~ ^[0-9a-f]{7,40}$ ]] || refuser "commit invalide"
+    charger "$app"
+    exec 9>"$VERROU"
+    if ! flock -n 9; then
+      echo "… un autre déploiement est en cours sur ce serveur, j'attends mon tour (30 min au plus)"
+      flock -w 1800 9 || refuser "toujours occupé après 30 minutes"
+    fi
+    echo "▶ $app @ $sha ($(hostname), $(date '+%F %T'))"
+    sudo -n -u "$PROPRIETAIRE" "$DEPLOYER" "$sha"
+    ;;
+  etat\ *)
+    read -r _ app reste <<<"$demande"
+    [[ -z "${reste:-}" ]] || refuser "trop d'arguments"
+    charger "$app"
+    [[ -n "$COURANTE" ]] && readlink "$COURANTE" || echo "inconnue"
+    ;;
+  *)
+    refuser "demande non reconnue"
+    ;;
+esac

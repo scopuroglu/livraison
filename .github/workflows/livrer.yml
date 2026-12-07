@@ -1,0 +1,108 @@
+# Livraison commune à toutes les applications de Stéphane.
+#
+# Appelée par un dépôt, après sa CI verte sur main :
+#
+#   jobs:
+#     livrer:
+#       uses: scopuroglu/livraison/.github/workflows/livrer.yml@v1
+#       with:
+#         serveur: 5.196.4.230
+#         cle_hote: "ssh-ed25519 AAAA…"        # clé publique du serveur (vérifiée, jamais apprise)
+#         app: pierre-rouge-app
+#         depot: /srv/pierre-rouge-app/depot.git
+#         sha: ${{ github.event.workflow_run.head_sha }}
+#         url_sante: https://app.pierre-rouge.club/login
+#       secrets:
+#         cle_ssh: ${{ secrets.LIVRAISON_CLE_SSH }}
+#
+# Ce que fait ce workflow, et rien d'autre :
+#   1. vérifie que le commit est encore le dernier de main (sinon une version
+#      plus récente arrive derrière : on la laisse livrer, on ne revient pas en arrière) ;
+#   2. pousse ce commit dans le dépôt nu du serveur ;
+#   3. demande à la porte du serveur (porte/porte-livraison) de le déployer —
+#      c'est le script de l'application qui construit, migre, bascule et revient
+#      en arrière tout seul si la nouvelle version ne répond pas ;
+#   4. vérifie l'adresse publique.
+#
+# La clé SSH ne peut rien faire d'autre que ces deux demandes (porte bridée par
+# `command=` et `restrict`). Ce dépôt est public et ne contient aucun secret.
+name: livrer
+
+on:
+  workflow_call:
+    inputs:
+      serveur: { type: string, required: true }
+      cle_hote: { type: string, required: true }
+      app: { type: string, required: true }
+      depot: { type: string, required: true }
+      sha: { type: string, required: true }
+      branche: { type: string, default: main }
+      url_sante: { type: string, default: "" }
+    secrets:
+      cle_ssh: { required: true }
+
+permissions:
+  contents: read
+
+jobs:
+  livrer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Code complet
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ inputs.sha }}
+
+      - name: Encore la dernière version ?
+        id: tete
+        run: |
+          git fetch -q origin "${{ inputs.branche }}"
+          tete=$(git rev-parse "origin/${{ inputs.branche }}")
+          if [ "$tete" != "${{ inputs.sha }}" ]; then
+            echo "::notice::${{ inputs.sha }} n'est plus le dernier commit de ${{ inputs.branche }} ($tete) : la version suivante sera livrée à sa place."
+            echo "livrer=non" >>"$GITHUB_OUTPUT"
+          else
+            echo "livrer=oui" >>"$GITHUB_OUTPUT"
+          fi
+
+      - name: Accès au serveur
+        if: steps.tete.outputs.livrer == 'oui'
+        env:
+          CLE: ${{ secrets.cle_ssh }}
+        run: |
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$CLE" >~/.ssh/livraison && chmod 600 ~/.ssh/livraison
+          echo "${{ inputs.serveur }} ${{ inputs.cle_hote }}" >~/.ssh/known_hosts
+          cat >~/.ssh/config <<EOF
+          Host serveur
+            HostName ${{ inputs.serveur }}
+            User livreur
+            IdentityFile ~/.ssh/livraison
+            IdentitiesOnly yes
+            StrictHostKeyChecking yes
+            ServerAliveInterval 30
+          EOF
+
+      - name: Envoi du code
+        if: steps.tete.outputs.livrer == 'oui'
+        run: git push --force "serveur:${{ inputs.depot }}" "${{ inputs.sha }}:refs/heads/${{ inputs.branche }}"
+
+      - name: Déploiement
+        if: steps.tete.outputs.livrer == 'oui'
+        run: ssh serveur "livrer ${{ inputs.app }} ${{ inputs.sha }}"
+
+      - name: Contrôle de l'adresse publique
+        if: steps.tete.outputs.livrer == 'oui' && inputs.url_sante != ''
+        run: |
+          for i in $(seq 1 10); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' "${{ inputs.url_sante }}") || true
+            [ "$code" = "200" ] && { echo "✅ ${{ inputs.url_sante }} répond (200), version $(ssh serveur "etat ${{ inputs.app }}")"; exit 0; }
+            sleep 6
+          done
+          echo "::error::${{ inputs.url_sante }} ne répond pas 200 (dernier code : $code)"; exit 1
+
+      - name: Effacer la clé
+        if: always()
+        run: rm -f ~/.ssh/livraison
