@@ -5,6 +5,8 @@
 #   sudo ./installer.sh porte "<clé publique ssh-ed25519 …>"
 #   sudo ./installer.sh cle "<clé publique ssh-ed25519 …>"   (clé de plus, sans retirer les autres)
 #   sudo ./installer.sh app <nom> <propriétaire> <dépôt nu> <script de déploiement> [<lien version en ligne>]
+#   sudo ./installer.sh image <nom> <propriétaire> <commande> [<action>]   (mode image : pas de dépôt nu ;
+#        la porte lance « <commande> <action> <sha> », l'image arrive sur son entrée standard)
 #   sudo ./installer.sh retirer <nom>
 #
 # Ce qui est posé :
@@ -31,9 +33,11 @@ regenerer_sudoers() {
   echo "# Généré par livraison/porte/installer.sh — ne pas modifier à la main." >"$tmp"
   for f in "$CONF_DIR"/*.conf; do
     [[ -e "$f" ]] || continue
-    ( PROPRIETAIRE='' DEPOT='' DEPLOYER=''; # shellcheck disable=SC1090
+    ( PROPRIETAIRE='' DEPOT='' DEPLOYER='' ACTION=''; # shellcheck disable=SC1090
       . "$f"
-      echo "livreur ALL=($PROPRIETAIRE) NOPASSWD: /usr/bin/git-receive-pack $DEPOT, $DEPLOYER *" ) >>"$tmp"
+      cmd="$DEPLOYER${ACTION:+ $ACTION} *"
+      if [[ -n "$DEPOT" ]]; then cmd="/usr/bin/git-receive-pack $DEPOT, $cmd"; fi
+      echo "livreur ALL=($PROPRIETAIRE) NOPASSWD: $cmd" ) >>"$tmp"
   done
   visudo -cq -f "$tmp" || { echo "⛔ sudoers invalide, rien n'est changé" >&2; rm -f "$tmp"; exit 1; }
   install -m 0440 -o root -g root "$tmp" "$SUDOERS"; rm -f "$tmp"
@@ -78,6 +82,18 @@ case "${1:-}" in
     chmod 0644 "$CONF_DIR/$nom.conf"
     regenerer_sudoers
     echo "✓ application $nom déclarée"
+    ;;
+  image)
+    nom=${2:?nom} prop=${3:?propriétaire} deployer=${4:?commande} action=${5:-}
+    [[ "$nom" =~ ^[a-z0-9][a-z0-9-]{0,40}$ ]] || { echo "⛔ nom invalide" >&2; exit 1; }
+    id "$prop" &>/dev/null || { echo "⛔ compte $prop inconnu" >&2; exit 1; }
+    [[ -x "$deployer" ]] || { echo "⛔ commande $deployer absente ou non exécutable" >&2; exit 1; }
+    [[ "$deployer" =~ ^[A-Za-z0-9/._-]+$ ]] || { echo "⛔ chemin refusé : $deployer" >&2; exit 1; }
+    [[ "$action" =~ ^([a-z][a-z-]{0,30})?$ ]] || { echo "⛔ action refusée : $action" >&2; exit 1; }
+    printf 'PROPRIETAIRE=%s\nDEPOT=\nDEPLOYER=%s\nACTION=%s\nCOURANTE=\n' "$prop" "$deployer" "$action" >"$CONF_DIR/$nom.conf"
+    chmod 0644 "$CONF_DIR/$nom.conf"
+    regenerer_sudoers
+    echo "✓ application $nom déclarée (mode image : $deployer${action:+ $action} <sha>)"
     ;;
   retirer)
     rm -f "$CONF_DIR/${2:?nom}.conf"; regenerer_sudoers

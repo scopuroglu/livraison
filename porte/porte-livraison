@@ -14,9 +14,14 @@
 #
 # Les applications sont déclarées dans /etc/livraison/<app>.conf :
 #   PROPRIETAIRE=app                               compte Unix qui possède l'app
-#   DEPOT=/srv/pierre-rouge-app/depot.git          dépôt nu qui reçoit le code
+#   DEPOT=/srv/pierre-rouge-app/depot.git          dépôt nu qui reçoit le code (vide en mode image)
 #   DEPLOYER=/srv/pierre-rouge-app/deployer.sh     script lancé par `livrer`
+#   ACTION=                                        mot passé AVANT le commit (mode image : ex. `livrer`
+#                                                  pour /usr/local/sbin/ap-deployer livrer <sha>)
 #   COURANTE=/srv/pierre-rouge-app/current         lien de la version en ligne
+#
+# Mode image : le workflow envoie l'image sur l'entrée standard de `livrer` ;
+# elle passe telle quelle au script de l'application, qui la vérifie.
 #
 # Un seul déploiement à la fois PAR SERVEUR, toutes applications confondues
 # (deux `next build` en parallèle se disputent la mémoire) : `livrer` attend
@@ -36,10 +41,10 @@ charger() {
   [[ "$app" =~ ^[a-z0-9][a-z0-9-]{0,40}$ ]] || refuser "nom d'application invalide"
   local f="$CONF_DIR/$app.conf"
   [[ -r "$f" ]] || refuser "application inconnue : $app"
-  PROPRIETAIRE='' DEPOT='' DEPLOYER='' COURANTE=''
+  PROPRIETAIRE='' DEPOT='' DEPLOYER='' ACTION='' COURANTE=''
   # shellcheck disable=SC1090
   . "$f"
-  [[ -n "$PROPRIETAIRE" && -n "$DEPOT" && -n "$DEPLOYER" ]] || refuser "$f incomplet"
+  [[ -n "$PROPRIETAIRE" && -n "$DEPLOYER" ]] || refuser "$f incomplet"
 }
 
 case "$demande" in
@@ -51,7 +56,7 @@ case "$demande" in
     for f in "$CONF_DIR"/*.conf; do
       app=$(basename "$f" .conf)
       charger "$app"
-      if [[ "$chemin" == "$DEPOT" ]]; then
+      if [[ -n "$DEPOT" && "$chemin" == "$DEPOT" ]]; then
         exec sudo -n -u "$PROPRIETAIRE" /usr/bin/git-receive-pack "$DEPOT"
       fi
     done
@@ -68,7 +73,7 @@ case "$demande" in
       flock -w 1800 9 || refuser "toujours occupé après 30 minutes"
     fi
     echo "▶ $app @ $sha ($(hostname), $(date '+%F %T'))"
-    sudo -n -u "$PROPRIETAIRE" "$DEPLOYER" "$sha"
+    sudo -n -u "$PROPRIETAIRE" "$DEPLOYER" ${ACTION:+"$ACTION"} "$sha"
     ;;
   etat\ *)
     read -r _ app reste <<<"$demande"
