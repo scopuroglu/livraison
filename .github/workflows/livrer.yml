@@ -1,31 +1,41 @@
 # Livraison commune à toutes les applications de Stéphane.
 #
-# Appelée par un dépôt, après sa CI verte sur main :
+# Appelée par un dépôt, après sa CI verte sur main. Deux modes :
 #
-#   jobs:
-#     livrer:
-#       uses: scopuroglu/livraison/.github/workflows/livrer.yml@v1
-#       with:
-#         serveur: 5.196.4.230
-#         cle_hote: "ssh-ed25519 AAAA…"        # clé publique du serveur (vérifiée, jamais apprise)
-#         app: pierre-rouge-app
-#         depot: /srv/pierre-rouge-app/depot.git
-#         sha: ${{ github.event.workflow_run.head_sha }}
-#         url_sante: https://app.pierre-rouge.club/login
-#       secrets:
-#         cle_ssh: ${{ secrets.LIVRAISON_CLE_SSH }}
+#   MODE GIT (le serveur construit) — TCPR :
+#     uses: scopuroglu/livraison/.github/workflows/livrer.yml@v1
+#     with:
+#       serveur: 5.196.4.230
+#       cle_hote: "ssh-ed25519 AAAA…"        # clé publique du serveur (vérifiée, jamais apprise)
+#       app: pierre-rouge-app
+#       depot: /srv/pierre-rouge-app/depot.git
+#       sha: ${{ github.event.workflow_run.head_sha }}
+#       url_sante: https://app.pierre-rouge.club/login
+#     secrets:
+#       cle_ssh: ${{ secrets.LIVRAISON_CLE_SSH }}
+#
+#   MODE IMAGE (GitHub construit l'image Docker, le serveur la reçoit) — AP :
+#     with:
+#       serveur: …  cle_hote: …  app: parcours-campus  sha: …
+#       image: parcours-campus                 # étiquette attendue : parcours-campus:<12 premiers du sha>
+#       construire: bash scripts/image.sh      # commande qui construit cette image (c'est le défaut)
+#       verifier_image: bash scripts/image-verifier.sh "$IMAGE" amd64 "$RUNNER_TEMP/iv"   # facultatif
+#       config: deploy/                        # facultatif : dossier du commit joint au paquet
+#       url_version: https://…/api/sante       # facultatif : JSON {"version":"<sha>"} → jamais de recul
 #
 # Ce que fait ce workflow, et rien d'autre :
 #   1. vérifie que le commit est encore le dernier de main (sinon une version
-#      plus récente arrive derrière : on la laisse livrer, on ne revient pas en arrière) ;
-#   2. pousse ce commit dans le dépôt nu du serveur ;
-#   3. demande à la porte du serveur (porte/porte-livraison) de le déployer —
-#      c'est le script de l'application qui construit, migre, bascule et revient
-#      en arrière tout seul si la nouvelle version ne répond pas ;
-#   4. vérifie l'adresse publique.
+#      plus récente arrive derrière : on la laisse livrer) ;
+#   2. (url_version) refuse si la version en ligne n'est pas un ancêtre du commit ;
+#   3. mode git : pousse ce commit dans le dépôt nu du serveur ;
+#      mode image : construit l'image, la vérifie, l'envoie AVEC la demande
+#      (un tar sur l'entrée standard : image.gz, et config.tgz si demandé) ;
+#   4. demande à la porte du serveur (porte/porte-livraison) de livrer — c'est
+#      l'application qui migre, bascule et revient en arrière toute seule ;
+#   5. vérifie l'adresse publique.
 #
-# La clé SSH ne peut rien faire d'autre que ces deux demandes (porte bridée par
-# `command=` et `restrict`). Ce dépôt est public et ne contient aucun secret.
+# La clé SSH ne peut rien faire d'autre (porte bridée par `command=` et
+# `restrict`). Ce dépôt est public et ne contient aucun secret.
 name: livrer
 
 on:
@@ -34,10 +44,17 @@ on:
       serveur: { type: string, required: true }
       cle_hote: { type: string, required: true }
       app: { type: string, required: true }
-      depot: { type: string, required: true }
       sha: { type: string, required: true }
       branche: { type: string, default: main }
       url_sante: { type: string, default: "" }
+      # mode git
+      depot: { type: string, default: "" }
+      # mode image
+      image: { type: string, default: "" }
+      construire: { type: string, default: "bash scripts/image.sh" }
+      verifier_image: { type: string, default: "" }
+      config: { type: string, default: "" }
+      url_version: { type: string, default: "" }
     secrets:
       cle_ssh: { required: true }
 
@@ -47,37 +64,79 @@ permissions:
 jobs:
   livrer:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
+    env:
+      SHA: ${{ inputs.sha }}
+      APP: ${{ inputs.app }}
+      BRANCHE: ${{ inputs.branche }}
     steps:
       - name: Code complet
-        uses: actions/checkout@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           fetch-depth: 0
           ref: ${{ inputs.sha }}
 
       - name: Encore la dernière version ?
         id: tete
+        env:
+          DEPOT: ${{ inputs.depot }}
+          IMAGE_NOM: ${{ inputs.image }}
         run: |
-          git fetch -q origin "${{ inputs.branche }}"
-          tete=$(git rev-parse "origin/${{ inputs.branche }}")
-          if [ "$tete" != "${{ inputs.sha }}" ]; then
-            echo "::notice::${{ inputs.sha }} n'est plus le dernier commit de ${{ inputs.branche }} ($tete) : la version suivante sera livrée à sa place."
+          if { [ -n "$DEPOT" ] && [ -n "$IMAGE_NOM" ]; } || { [ -z "$DEPOT" ] && [ -z "$IMAGE_NOM" ]; }; then
+            echo "::error::donner « depot » (mode git) OU « image » (mode image), un seul des deux"; exit 1
+          fi
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::sha complet attendu : $SHA"; exit 1; }
+          git fetch -q origin "$BRANCHE"
+          tete=$(git rev-parse "origin/$BRANCHE")
+          if [ "$tete" != "$SHA" ]; then
+            echo "::notice::$SHA n'est plus le dernier commit de $BRANCHE ($tete) : la version suivante sera livrée à sa place."
             echo "livrer=non" >>"$GITHUB_OUTPUT"
           else
             echo "livrer=oui" >>"$GITHUB_OUTPUT"
           fi
 
+      - name: Pas de recul de la version en ligne
+        if: steps.tete.outputs.livrer == 'oui' && inputs.url_version != ''
+        env:
+          URL_VERSION: ${{ inputs.url_version }}
+        run: |
+          reponse=$(curl -fsS --max-time 15 "$URL_VERSION") || { echo "::error::$URL_VERSION ne répond pas : impossible de savoir ce qui est en ligne"; exit 1; }
+          en_ligne=$(printf '%s' "$reponse" | sed -n 's/.*"version" *: *"\([0-9a-f]\{7,40\}\)".*/\1/p' | head -n1)
+          [ -n "$en_ligne" ] || { echo "::error::$URL_VERSION ne donne pas de version lisible"; exit 1; }
+          long=$(git rev-parse --verify --quiet "$en_ligne^{commit}") || { echo "::error::la version en ligne $en_ligne est absente de $BRANCHE : la fusionner d'abord"; exit 1; }
+          git merge-base --is-ancestor "$long" "$SHA" || { echo "::error::la version en ligne $en_ligne n'est pas un ancêtre de $SHA : livrer reculerait"; exit 1; }
+          echo "✔ en ligne ${long:0:12}, ancêtre de ${SHA:0:12} : pas de recul"
+
+      - name: Construire l'image
+        if: steps.tete.outputs.livrer == 'oui' && inputs.image != ''
+        env:
+          CONSTRUIRE: ${{ inputs.construire }}
+          IMAGE_NOM: ${{ inputs.image }}
+        run: |
+          bash -c "$CONSTRUIRE"
+          etiquette="$IMAGE_NOM:${SHA:0:12}"
+          docker image inspect "$etiquette" >/dev/null || { echo "::error::la construction n'a pas produit $etiquette"; exit 1; }
+          echo "IMAGE=$etiquette" >>"$GITHUB_ENV"
+
+      - name: Vérifier l'image
+        if: steps.tete.outputs.livrer == 'oui' && inputs.image != '' && inputs.verifier_image != ''
+        env:
+          VERIFIER: ${{ inputs.verifier_image }}
+        run: bash -c "$VERIFIER"
+
       - name: Accès au serveur
         if: steps.tete.outputs.livrer == 'oui'
         env:
           CLE: ${{ secrets.cle_ssh }}
+          SERVEUR: ${{ inputs.serveur }}
+          CLE_HOTE: ${{ inputs.cle_hote }}
         run: |
           install -d -m 700 ~/.ssh
           printf '%s\n' "$CLE" >~/.ssh/livraison && chmod 600 ~/.ssh/livraison
-          echo "${{ inputs.serveur }} ${{ inputs.cle_hote }}" >~/.ssh/known_hosts
+          echo "$SERVEUR $CLE_HOTE" >~/.ssh/known_hosts
           cat >~/.ssh/config <<EOF
           Host serveur
-            HostName ${{ inputs.serveur }}
+            HostName $SERVEUR
             User livreur
             IdentityFile ~/.ssh/livraison
             IdentitiesOnly yes
@@ -86,22 +145,41 @@ jobs:
           EOF
 
       - name: Envoi du code
-        if: steps.tete.outputs.livrer == 'oui'
-        run: git push --force "serveur:${{ inputs.depot }}" "${{ inputs.sha }}:refs/heads/${{ inputs.branche }}"
+        if: steps.tete.outputs.livrer == 'oui' && inputs.depot != ''
+        env:
+          DEPOT: ${{ inputs.depot }}
+        run: git push --force "serveur:$DEPOT" "$SHA:refs/heads/$BRANCHE"
 
       - name: Déploiement
         if: steps.tete.outputs.livrer == 'oui'
-        run: ssh serveur "livrer ${{ inputs.app }} ${{ inputs.sha }}"
+        env:
+          CONFIG: ${{ inputs.config }}
+        run: |
+          if [ -z "${IMAGE:-}" ]; then
+            ssh serveur "livrer $APP $SHA" </dev/null
+            exit 0
+          fi
+          paquet="$RUNNER_TEMP/paquet"; mkdir -p "$paquet"
+          docker save "$IMAGE" | gzip -1 >"$paquet/image.gz"
+          fichiers=(image.gz)
+          if [ -n "$CONFIG" ]; then
+            git archive --format=tar "$SHA" "$CONFIG" | gzip >"$paquet/config.tgz"
+            fichiers+=(config.tgz)
+          fi
+          ls -l "$paquet"
+          tar -C "$paquet" -cf - "${fichiers[@]}" | ssh serveur "livrer $APP $SHA"
 
       - name: Contrôle de l'adresse publique
         if: steps.tete.outputs.livrer == 'oui' && inputs.url_sante != ''
+        env:
+          URL: ${{ inputs.url_sante }}
         run: |
           for i in $(seq 1 10); do
-            code=$(curl -s -o /dev/null -w '%{http_code}' "${{ inputs.url_sante }}") || true
-            [ "$code" = "200" ] && { echo "✅ ${{ inputs.url_sante }} répond (200), version $(ssh serveur "etat ${{ inputs.app }}")"; exit 0; }
+            code=$(curl -s -o /dev/null -w '%{http_code}' "$URL") || true
+            [ "$code" = "200" ] && { echo "✅ $URL répond (200), version $(ssh serveur "etat $APP" </dev/null)"; exit 0; }
             sleep 6
           done
-          echo "::error::${{ inputs.url_sante }} ne répond pas 200 (dernier code : $code)"; exit 1
+          echo "::error::$URL ne répond pas 200 (dernier code : $code)"; exit 1
 
       - name: Effacer la clé
         if: always()
