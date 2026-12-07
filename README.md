@@ -20,9 +20,10 @@ dépôts de plusieurs comptes GitHub (`tc-pierre-rouge`, `scopuroglu`).
 
 | Fichier | Rôle |
 |---|---|
-| `.github/workflows/livrer.yml` | Workflow réutilisable : vérifie que le commit est encore le dernier de `main`, le pousse sur le serveur, demande le déploiement, contrôle l'adresse publique. |
+| `.github/workflows/livrer.yml` | Workflow réutilisable : vérifie que le commit est encore le dernier de `main`, puis **mode git** (le pousse sur le serveur, qui construit) ou **mode image** (construit l'image Docker, la vérifie, l'envoie avec la demande), demande le déploiement, contrôle l'adresse publique. |
 | `porte/porte-livraison` | Sur le serveur, la **seule** commande que la clé de livraison peut lancer. Trois demandes : recevoir un push dans un dépôt déclaré, `livrer <app> <sha>`, `etat <app>`. Un déploiement à la fois par serveur (les suivants attendent leur tour). |
-| `porte/installer.sh` | Pose la porte (compte `livreur`, clé bridée, sudoers) puis déclare chaque application. |
+| `porte/installer.sh` | Pose la porte (compte `livreur`, clé bridée, sudoers) puis déclare chaque application (`app` en mode git, `image` en mode image). |
+| `porte/tests/tester-porte.sh` | Banc de la porte dans un conteneur Debian jetable : les deux modes, et tout ce que la clé ne doit pas pouvoir faire. |
 
 ## Sécurité
 
@@ -97,6 +98,33 @@ cat /tmp/livraison-cle.pub   # → installer.sh porte "…"
 rm /tmp/livraison-cle
 ```
 
+## Mode image (applications Docker : AP)
+
+Quand le serveur ne doit pas construire (production chargée, secrets réservés à root),
+GitHub construit l'image et l'envoie **avec** la demande : un tar sur l'entrée standard
+de `livrer`, qui contient `image.gz` et, si demandé, `config.tgz` (un dossier du commit).
+
+Sur le serveur, l'application est déclarée sans dépôt nu, avec une commande et une action
+fixes : la clé ne peut lancer que `<commande> <action> <sha>`.
+
+```bash
+sudo ./installer.sh image parcours-campus root /usr/local/sbin/ap-deployer livrer
+```
+
+Dans le dépôt de l'application, à la place de `depot:` :
+
+```yaml
+      image: parcours-campus                 # étiquette attendue : parcours-campus:<12 premiers du sha>
+      construire: bash scripts/image.sh      # (défaut)
+      verifier_image: bash scripts/image-verifier.sh "$IMAGE" amd64 "$RUNNER_TEMP/iv"   # facultatif
+      config: deploy/                        # facultatif
+      url_version: https://…/api/sante       # facultatif : {"version":"<sha>"}, refuse de reculer
+```
+
+Le script de l'application reçoit le paquet, le vérifie, charge l'image, migre, bascule
+et revient en arrière seul si la nouvelle version ne répond pas (pour AP : `ap-deployer
+livrer`, dépôt `athletics-partner/parcours-campus`, `docs/EXPLOITATION.md`).
+
 ## Revenir en arrière
 
 Chaque application garde ses versions précédentes sur le serveur ; son script
@@ -110,6 +138,8 @@ dernier commit de `main`.
 |---|---|---|
 | TCPR (5.196.4.230) | `pierre-rouge-app` | tc-pierre-rouge/pierre-rouge-saas |
 | TCPR (5.196.4.230) | `pierre-rouge-site` | tc-pierre-rouge/pierre-rouge-site |
+| AP VPS-2 (146.59.13.228) | `parcours-campus` (mode image) | athletics-partner/parcours-campus |
+| AP VPS-2 (146.59.13.228) | `ap-vitrine` (mode image) | athletics-partner/athletics-partner-site |
 
 ## Sites livrés par leur hébergeur
 
