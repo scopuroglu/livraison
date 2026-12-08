@@ -71,7 +71,7 @@ jobs:
       BRANCHE: ${{ inputs.branche }}
     steps:
       - name: Code complet
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0 (Node 24)
         with:
           fetch-depth: 0
           ref: ${{ inputs.sha }}
@@ -173,10 +173,25 @@ jobs:
         if: steps.tete.outputs.livrer == 'oui' && inputs.url_sante != ''
         env:
           URL: ${{ inputs.url_sante }}
+          URL_VERSION: ${{ inputs.url_version }}
         run: |
+          # Version en ligne : celle que sert url_version s'il est donné (mode image : la porte ne tient pas de lien
+          # « version courante », son `etat` dirait « inconnue ») ; sinon `etat` de la porte (mode git).
+          version_en_ligne() {
+            local v=""
+            if [ -n "$URL_VERSION" ]; then
+              v=$(curl -fsS --max-time 15 "$URL_VERSION" 2>/dev/null | sed -n 's/.*"version" *: *"\([0-9a-f]\{7,40\}\)".*/\1/p' | head -n1) || true
+              if [ -n "$v" ]; then
+                case "$SHA" in "$v"*) ;; *) echo "::warning::$URL_VERSION sert $v, pas ${SHA:0:12}" >&2 ;; esac
+                echo "$v"; return
+              fi
+            fi
+            v=$(ssh serveur "etat $APP" </dev/null 2>/dev/null) || true
+            if [ -z "$v" ] || [ "$v" = inconnue ]; then echo "${SHA:0:12} (livrée ; non relue sur le serveur)"; else echo "$v"; fi
+          }
           for i in $(seq 1 10); do
             code=$(curl -s -o /dev/null -w '%{http_code}' "$URL") || true
-            [ "$code" = "200" ] && { echo "✅ $URL répond (200), version $(ssh serveur "etat $APP" </dev/null)"; exit 0; }
+            [ "$code" = "200" ] && { echo "✅ $URL répond (200), version $(version_en_ligne)"; exit 0; }
             sleep 6
           done
           echo "::error::$URL ne répond pas 200 (dernier code : $code)"; exit 1
